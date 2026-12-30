@@ -67,6 +67,10 @@ const TESTS: &[Case] = &[
         "relaunch_of_a_missing_path_fails",
         relaunch_of_a_missing_path_fails,
     ),
+    (
+        "relaunch_of_a_missing_packaged_app_fails",
+        relaunch_of_a_missing_packaged_app_fails,
+    ),
 ];
 
 fn main() -> ExitCode {
@@ -320,10 +324,17 @@ fn same_path(left: &Path, right: &Path) -> Result<bool, Box<dyn Error + Send + S
 }
 
 fn terminate(fixture: &Fixture) -> Result<Duration, Box<dyn Error + Send + Sync>> {
+    let name = fixture.name.to_uppercase();
+    let path = WinProcessAdapter
+        .running_launch_target(&name)?
+        .ok_or("app was reported as not running")?;
     let started = Instant::now();
-    let closed = WinProcessAdapter.terminate_by_name(&fixture.name.to_uppercase())?;
+    WinProcessAdapter.terminate_by_name(&name)?;
     let elapsed = started.elapsed();
-    let path = closed.ok_or("app was reported as not running")?;
+    ensure(
+        WinProcessAdapter.running_launch_target(&name)?.is_none(),
+        "app is still reported as running",
+    )?;
     ensure(
         same_path(Path::new(&path), &fixture.exe)?,
         format!("unexpected image path {path}"),
@@ -370,8 +381,9 @@ fn stubborn_window_is_forced_after_the_grace_period() -> Outcome {
 
 fn absent_app_reports_not_running() -> Outcome {
     let name = format!("{HELPER_PREFIX}absent-{}.exe", std::process::id());
-    let closed = WinProcessAdapter.terminate_by_name(&name)?;
-    ensure(closed.is_none(), format!("unexpected result {closed:?}"))
+    WinProcessAdapter.terminate_by_name(&name)?;
+    let target = WinProcessAdapter.running_launch_target(&name)?;
+    ensure(target.is_none(), format!("unexpected result {target:?}"))
 }
 
 fn unkillable_app_is_an_error() -> Outcome {
@@ -384,7 +396,9 @@ fn unkillable_app_is_an_error() -> Outcome {
         return Err("the shielded helper is still terminable by this token".into());
     }
     let closed = WinProcessAdapter.terminate_by_name(&fixture.name);
-    ensure(closed.is_err(), format!("unexpected result {closed:?}"))
+    ensure(closed.is_err(), format!("unexpected result {closed:?}"))?;
+    let target = WinProcessAdapter.running_launch_target(&fixture.name)?;
+    ensure(target.is_some(), "a surviving app was reported as closed")
 }
 
 fn running_apps_lists_a_spawned_helper() -> Outcome {
@@ -459,6 +473,17 @@ fn relaunch_is_minimized_unelevated_and_in_its_folder() -> Outcome {
     println!("note: relaunched through shell token: {through_shell}, elevated: {elevated}");
     terminate(&fixture)?;
     Ok(())
+}
+
+fn relaunch_of_a_missing_packaged_app_fails() -> Outcome {
+    let started = Instant::now();
+    let outcome = WinProcessAdapter
+        .relaunch_minimized("shell:AppsFolder\\VrPulse.NoSuchPackage_0000000000000!App");
+    ensure(outcome.is_err(), "a missing packaged app was reopened")?;
+    ensure(
+        started.elapsed() < Duration::from_secs(8),
+        "a missing packaged app blocked the restore",
+    )
 }
 
 fn relaunch_of_a_missing_path_fails() -> Outcome {

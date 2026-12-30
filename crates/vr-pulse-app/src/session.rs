@@ -575,8 +575,12 @@ mod tests {
     }
 
     impl ProcessPort for FakePort {
-        fn terminate_by_name(&self, _executable: &str) -> Result<Option<String>, DomainError> {
+        fn running_launch_target(&self, _executable: &str) -> Result<Option<String>, DomainError> {
             Ok(None)
+        }
+
+        fn terminate_by_name(&self, _executable: &str) -> Result<(), DomainError> {
+            Ok(())
         }
 
         fn relaunch_minimized(&self, _full_path: &str) -> Result<(), DomainError> {

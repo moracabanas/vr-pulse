@@ -436,20 +436,25 @@ impl ActivationRun<'_> {
         if self.reject_protected(&target) {
             return;
         }
-        match self.ports.processes.terminate_by_name(&target.id) {
-            Ok(Some(full_path)) => {
-                self.snapshot.stopped_processes.push(StoppedProcessRecord {
-                    executable: target.id,
-                    full_path: Some(full_path),
-                    relaunch_on_exit,
-                });
-                self.journal();
-            }
-            Ok(None) => {}
+        let launch_target = match self.ports.processes.running_launch_target(&target.id) {
+            Ok(Some(launch_target)) => launch_target,
+            Ok(None) => return,
             Err(err) => {
                 self.warnings.push(err.to_string());
                 self.failed.push(target);
+                return;
             }
+        };
+        self.snapshot.stopped_processes.push(StoppedProcessRecord {
+            executable: target.id.clone(),
+            full_path: Some(launch_target),
+            relaunch_on_exit,
+        });
+        self.journal();
+        if let Err(err) = self.ports.processes.terminate_by_name(&target.id) {
+            self.warnings.push(err.to_string());
+            self.unconfirmed_stops += 1;
+            self.failed.push(target);
         }
     }
 
@@ -558,6 +563,9 @@ fn restore_from_snapshot(
     for (executable, path) in relaunches {
         let target = TargetRef::app(executable);
         steps.begin(SessionStep::Resume(target.clone()));
+        if let Ok(Some(_)) = ports.processes.running_launch_target(executable) {
+            continue;
+        }
         match ports.processes.relaunch_minimized(path) {
             Ok(()) => summary.relaunched_processes += 1,
             Err(err) => {
@@ -636,14 +644,18 @@ mod tests {
     }
 
     impl ProcessPort for FakeProcesses {
-        fn terminate_by_name(&self, executable: &str) -> Result<Option<String>, DomainError> {
-            if executable.eq_ignore_ascii_case("qbittorrent.exe") {
-                self.terminated.lock().unwrap().push(executable.to_owned());
-                return Ok(Some(
-                    "C:\\Program Files\\qBittorrent\\qbittorrent.exe".to_owned(),
-                ));
-            }
-            Ok(None)
+        fn running_launch_target(&self, executable: &str) -> Result<Option<String>, DomainError> {
+            let closed = self.terminated.lock().unwrap().len();
+            let reopened = self.relaunched.lock().unwrap().len();
+            Ok(
+                (executable.eq_ignore_ascii_case("qbittorrent.exe") && closed == reopened)
+                    .then(|| "C:\\Program Files\\qBittorrent\\qbittorrent.exe".to_owned()),
+            )
+        }
+
+        fn terminate_by_name(&self, executable: &str) -> Result<(), DomainError> {
+            self.terminated.lock().unwrap().push(executable.to_owned());
+            Ok(())
         }
 
         fn relaunch_minimized(&self, full_path: &str) -> Result<(), DomainError> {
@@ -1032,6 +1044,77 @@ mod tests {
             }
             self.stopped.lock().unwrap().remove(service_name);
             Ok(())
+        }
+    }
+
+    struct SlowApp {
+        store: FakeStore,
+        running: Mutex<bool>,
+        journaled_before_close: Mutex<bool>,
+        relaunched: Mutex<Vec<String>>,
+    }
+
+    impl ProcessPort for SlowApp {
+        fn running_launch_target(&self, executable: &str) -> Result<Option<String>, DomainError> {
+            let running = executable == "qbittorrent.exe" && *self.running.lock().unwrap();
+            Ok(running.then(|| "C:\\qb.exe".to_owned()))
+        }
+
+        fn terminate_by_name(&self, executable: &str) -> Result<(), DomainError> {
+            let saved = self.store.load_snapshot()?.unwrap();
+            *self.journaled_before_close.lock().unwrap() = saved
+                .stopped_processes
+                .iter()
+                .any(|item| item.executable == executable);
+            Err(DomainError::Process {
+                process: executable.to_owned(),
+                detail: "still running".to_owned(),
+            })
+        }
+
+        fn relaunch_minimized(&self, full_path: &str) -> Result<(), DomainError> {
+            self.relaunched.lock().unwrap().push(full_path.to_owned());
+            Ok(())
+        }
+
+        fn set_high_priority(&self, _executable: &str) -> Result<bool, DomainError> {
+            Ok(false)
+        }
+
+        fn restore_normal_priority(&self, _executable: &str) -> Result<(), DomainError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_app_that_closes_late_is_reopened_and_one_that_survives_is_left_alone() {
+        for (dies_late, expected) in [(true, vec!["C:\\qb.exe".to_owned()]), (false, Vec::new())] {
+            let rig = Rig::default();
+            let apps = SlowApp {
+                store: FakeStore::default(),
+                running: Mutex::new(true),
+                journaled_before_close: Mutex::new(false),
+                relaunched: Mutex::new(Vec::new()),
+            };
+            let services = FakeServices::with_running(&[]);
+            let clock = FakeClock::new(1);
+            let ports = EnginePorts {
+                processes: &apps,
+                ..rig.ports(&services, &apps.store, &clock, &SilentObserver)
+            };
+            let mut engine = VrSessionEngine::new();
+
+            let up = engine
+                .activate(&AppConfig::default(), TriggerSource::Manual, None, &ports)
+                .unwrap();
+            assert_eq!(up.failed, [TargetRef::app("qbittorrent.exe")]);
+            assert_eq!(up.paused_count, 0);
+            assert!(*apps.journaled_before_close.lock().unwrap());
+
+            *apps.running.lock().unwrap() = !dies_late;
+            let down = engine.deactivate(DeactivateReason::Manual, &ports).unwrap();
+            assert!(down.failed.is_empty());
+            assert_eq!(*apps.relaunched.lock().unwrap(), expected);
         }
     }
 

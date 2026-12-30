@@ -53,7 +53,8 @@ pub trait ServicePort: Send + Sync {
 }
 
 pub trait ProcessPort: Send + Sync {
-    fn terminate_by_name(&self, executable: &str) -> Result<Option<String>, DomainError>;
+    fn running_launch_target(&self, executable: &str) -> Result<Option<String>, DomainError>;
+    fn terminate_by_name(&self, executable: &str) -> Result<(), DomainError>;
     fn relaunch_minimized(&self, full_path: &str) -> Result<(), DomainError>;
     fn set_high_priority(&self, executable: &str) -> Result<bool, DomainError>;
     fn restore_normal_priority(&self, executable: &str) -> Result<(), DomainError>;

@@ -1,4 +1,4 @@
-use crate::launch::launch_minimized;
+use crate::launch::{launch_minimized, packaged_launch_target};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -180,10 +180,11 @@ impl ProcessGroup {
             .collect()
     }
 
-    fn image_path(&self) -> Option<String> {
-        self.opened
-            .iter()
-            .find_map(|(_, handle)| query_process_image_path(handle.0))
+    fn launch_target(&self) -> Option<String> {
+        let handles = || self.opened.iter().map(|(_, handle)| handle.0);
+        handles()
+            .find_map(packaged_launch_target)
+            .or_else(|| handles().find_map(query_process_image_path))
     }
 
     fn wait_exit(&self, budget: Duration) {
@@ -264,13 +265,17 @@ fn set_priority(executable: &str, high: bool) -> Result<bool, DomainError> {
 }
 
 impl ProcessPort for WinProcessAdapter {
-    fn terminate_by_name(&self, executable: &str) -> Result<Option<String>, DomainError> {
+    fn running_launch_target(&self, executable: &str) -> Result<Option<String>, DomainError> {
+        let group = ProcessGroup::open(executable.trim())?;
+        Ok((!group.is_empty()).then(|| group.launch_target().unwrap_or_default()))
+    }
+
+    fn terminate_by_name(&self, executable: &str) -> Result<(), DomainError> {
         let target = executable.trim();
         let group = ProcessGroup::open(target)?;
         if group.is_empty() {
-            return Ok(None);
+            return Ok(());
         }
-        let path = group.image_path().unwrap_or_default();
         if request_close(group.pids()) {
             group.wait_exit(CLOSE_GRACE);
         }
@@ -279,7 +284,7 @@ impl ProcessPort for WinProcessAdapter {
         stragglers.force_exit();
         let alive = stragglers.survivors(target)?;
         if alive.is_empty() {
-            Ok(Some(path))
+            Ok(())
         } else {
             Err(DomainError::Process {
                 process: target.to_owned(),

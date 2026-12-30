@@ -114,6 +114,17 @@ fn send_stop(handle: SC_HANDLE, name: &str) -> Result<(), DomainError> {
     }
 }
 
+fn request_start(handle: SC_HANDLE, name: &str) -> Result<u32, DomainError> {
+    if let Err(err) = unsafe { StartServiceW(handle, None) }
+        && err.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult()
+    {
+        return Err(failure(name, format!("StartServiceW failed: {err}")));
+    }
+    poll_state(handle, name, START_DEADLINE, |state| {
+        state == SERVICE_RUNNING.0 || state == SERVICE_STOPPED.0
+    })
+}
+
 impl ServicePort for WinServiceAdapter {
     fn is_running(&self, service_name: &str) -> Result<bool, DomainError> {
         let Some((_scm, svc)) = open_service(service_name, SERVICE_QUERY_STATUS)? else {
@@ -162,17 +173,10 @@ impl ServicePort for WinServiceAdapter {
         if start_succeeded(current) {
             return Ok(());
         }
-        if let Err(err) = unsafe { StartServiceW(svc.0, None) }
-            && err.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult()
-        {
-            return Err(failure(
-                service_name,
-                format!("StartServiceW failed: {err}"),
-            ));
+        let mut state = request_start(svc.0, service_name)?;
+        if state == SERVICE_STOPPED.0 {
+            state = request_start(svc.0, service_name)?;
         }
-        let state = poll_state(svc.0, service_name, START_DEADLINE, |state| {
-            state == SERVICE_RUNNING.0 || state == SERVICE_STOPPED.0
-        })?;
         if start_succeeded(state) {
             Ok(())
         } else {
