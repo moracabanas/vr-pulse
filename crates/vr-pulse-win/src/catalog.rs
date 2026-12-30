@@ -132,7 +132,12 @@ impl CatalogPort for WinCatalogAdapter {
             .iter()
             .filter_map(|link| read_shortcut(link))
             .filter_map(|shortcut| installed_candidate(shortcut, &windows_dir));
-        Ok(installed_entries(candidates))
+        let hosts = service_host_pids(&enumerate_services()?);
+        let host_names = names_of(&list_running_processes()?, &hosts);
+        Ok(without_service_hosts(
+            installed_entries(candidates),
+            &host_names,
+        ))
     }
 }
 
@@ -273,6 +278,24 @@ fn service_entries(records: &[ServiceRecord], memory_of: impl Fn(u32) -> u64) ->
                 memory_bytes,
             }
         })
+        .collect()
+}
+
+fn names_of(processes: &[RunningProcess], pids: &HashSet<u32>) -> HashSet<String> {
+    processes
+        .iter()
+        .filter(|process| pids.contains(&process.pid))
+        .map(|process| process.exe_name.to_lowercase())
+        .collect()
+}
+
+fn without_service_hosts(
+    entries: Vec<CatalogEntry>,
+    host_names: &HashSet<String>,
+) -> Vec<CatalogEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| !host_names.contains(&entry.target.id.to_lowercase()))
         .collect()
 }
 
@@ -581,6 +604,25 @@ fn installed_entries(candidates: impl Iterator<Item = InstalledCandidate>) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_apps_that_host_a_running_service_are_dropped() {
+        let process = |pid, name: &str| RunningProcess {
+            pid,
+            exe_name: name.to_owned(),
+        };
+        let processes = [process(10, "Host.exe"), process(11, "Editor.exe")];
+        let hosts = names_of(&processes, &HashSet::from([10]));
+        let entry = |id: &str| CatalogEntry {
+            target: TargetRef::app(id),
+            display_name: id.to_owned(),
+            running: false,
+            instances: 0,
+            memory_bytes: 0,
+        };
+        let kept = without_service_hosts(vec![entry("HOST.EXE"), entry("editor.exe")], &hosts);
+        assert_eq!(kept, [entry("editor.exe")]);
+    }
 
     fn record(name: &str, state: u32, pid: u32, service_type: u32) -> ServiceRecord {
         ServiceRecord {

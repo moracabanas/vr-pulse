@@ -163,6 +163,7 @@ impl VrSessionEngine {
                 wsl_was_shutdown: false,
             },
             wifi_scan_blocked: false,
+            unconfirmed_stops: 0,
             failed: Vec::new(),
             warnings: Vec::new(),
         };
@@ -187,7 +188,8 @@ impl VrSessionEngine {
 
         let snapshot = run.snapshot;
         let summary = ActivationSummary {
-            paused_count: snapshot.stopped_services.len() + snapshot.stopped_processes.len(),
+            paused_count: snapshot.stopped_services.len() + snapshot.stopped_processes.len()
+                - run.unconfirmed_stops,
             wifi_scan_blocked: run.wifi_scan_blocked,
             timer_half_ms: snapshot.timer_half_ms_active,
             wsl_shutdown: snapshot.wsl_was_shutdown,
@@ -328,6 +330,7 @@ struct ActivationRun<'a> {
     steps: StepTracker<'a>,
     snapshot: ActiveSnapshot,
     wifi_scan_blocked: bool,
+    unconfirmed_stops: usize,
     failed: Vec<TargetRef>,
     warnings: Vec<String>,
 }
@@ -417,8 +420,7 @@ impl ActivationRun<'_> {
         self.journal();
         if let Err(err) = self.ports.services.stop(&target.id) {
             self.warnings.push(err.to_string());
-            self.snapshot.stopped_services.pop();
-            self.journal();
+            self.unconfirmed_stops += 1;
             self.failed.push(target);
         }
     }
@@ -533,7 +535,11 @@ fn restore_from_snapshot(
     for service_name in snapshot.stopped_services.iter().rev() {
         let target = TargetRef::service(service_name.clone());
         steps.begin(SessionStep::Resume(target.clone()));
-        match ports.services.start(service_name) {
+        let outcome = match ports.services.is_running(service_name) {
+            Ok(true) => Ok(()),
+            _ => ports.services.start(service_name),
+        };
+        match outcome {
             Ok(()) => summary.restored_services += 1,
             Err(err) => {
                 summary.warnings.push(err.to_string());
@@ -980,6 +986,7 @@ mod tests {
         start_fails: &'static str,
         journal: FakeStore,
         journaled_before_stop: Mutex<Vec<bool>>,
+        stopped: Mutex<HashSet<String>>,
     }
 
     impl StubbornServices {
@@ -989,6 +996,7 @@ mod tests {
                 start_fails,
                 journal: FakeStore::default(),
                 journaled_before_stop: Mutex::new(Vec::new()),
+                stopped: Mutex::new(HashSet::new()),
             }
         }
 
@@ -1001,8 +1009,8 @@ mod tests {
     }
 
     impl ServicePort for StubbornServices {
-        fn is_running(&self, _service_name: &str) -> Result<bool, DomainError> {
-            Ok(true)
+        fn is_running(&self, service_name: &str) -> Result<bool, DomainError> {
+            Ok(!self.stopped.lock().unwrap().contains(service_name))
         }
 
         fn stop(&self, service_name: &str) -> Result<(), DomainError> {
@@ -1014,6 +1022,7 @@ mod tests {
             if service_name == self.stop_fails {
                 return Err(Self::denied(service_name));
             }
+            self.stopped.lock().unwrap().insert(service_name.to_owned());
             Ok(())
         }
 
@@ -1021,6 +1030,7 @@ mod tests {
             if service_name == self.start_fails {
                 return Err(Self::denied(service_name));
             }
+            self.stopped.lock().unwrap().remove(service_name);
             Ok(())
         }
     }
@@ -1173,11 +1183,27 @@ mod tests {
                 .iter()
                 .all(|journaled| *journaled)
         );
-        let journal = services.journal.load_snapshot().unwrap().unwrap();
-        assert!(!journal.stopped_services.iter().any(|s| s == "Parsec"));
+        assert_eq!(up.paused_count, 6);
 
         let down = engine.deactivate(DeactivateReason::Manual, &ports).unwrap();
         assert_eq!(down.failed, [TargetRef::service("WSearch")]);
+    }
+
+    #[test]
+    fn a_service_that_stops_after_the_deadline_is_still_started_again() {
+        let rig = Rig::default();
+        let services = StubbornServices::new("Parsec", "");
+        let clock = FakeClock::new(1);
+        let ports = rig.ports(&services, &services.journal, &clock, &SilentObserver);
+        let mut engine = VrSessionEngine::new();
+
+        engine
+            .activate(&AppConfig::default(), TriggerSource::Manual, None, &ports)
+            .unwrap();
+        services.stopped.lock().unwrap().insert("Parsec".to_owned());
+        let down = engine.deactivate(DeactivateReason::Manual, &ports).unwrap();
+        assert!(down.failed.is_empty());
+        assert!(services.is_running("Parsec").unwrap());
     }
 
     #[test]
