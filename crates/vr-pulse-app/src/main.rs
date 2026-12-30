@@ -11,6 +11,7 @@ use std::env;
 use std::path::PathBuf;
 use vr_pulse_core::engine::{DeactivateReason, EnginePorts, TriggerSource, VrSessionEngine};
 use vr_pulse_core::ports::AutostartPort;
+use vr_pulse_core::progress::SilentObserver;
 use vr_pulse_win::autostart::WinAutostartAdapter;
 use vr_pulse_win::paths::{append_log, load_or_create_config};
 use vr_pulse_win::process::WinProcessAdapter;
@@ -59,6 +60,7 @@ fn run_emergency_cli_restore() {
         wsl: &wsl,
         store: &store,
         clock: &clock,
+        observer: &SilentObserver,
     };
     let mut engine = VrSessionEngine::new();
     let _ = engine.recover_orphaned_snapshot(&ports);
@@ -82,6 +84,7 @@ fn run_live_cycle_verification(report_path: &std::path::Path) {
         wsl: &wsl,
         store: &store,
         clock: &clock,
+        observer: &SilentObserver,
     };
     let mut cfg = load_or_create_config().unwrap_or_default();
     cfg.shutdown_wsl_on_vr = false;

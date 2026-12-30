@@ -1,4 +1,6 @@
+use crate::catalog::TargetKind;
 use crate::config::LanguagePreference;
+use crate::progress::SessionStep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locale {
@@ -55,6 +57,64 @@ pub struct Strings {
     pub tray_idle: &'static str,
     pub tray_active: &'static str,
     pub tray_update_prefix: &'static str,
+    pub count_of: &'static str,
+    pub search_placeholder: &'static str,
+    pub section_running: &'static str,
+    pub section_all: &'static str,
+    pub search_wider: &'static str,
+    pub searching: &'static str,
+    pub no_results: &'static str,
+    pub already_added: &'static str,
+    pub kind_app: &'static str,
+    pub kind_service: &'static str,
+    pub processes_suffix: &'static str,
+    pub missing_target: &'static str,
+    pub empty_list: &'static str,
+    pub remove: &'static str,
+    pub remove_question_prefix: &'static str,
+    pub cancel: &'static str,
+    pub cancelling: &'static str,
+    pub failed_pause_suffix: &'static str,
+    pub failed_resume_suffix: &'static str,
+    pub vr_exe_prefix: &'static str,
+    pub step_wifi: &'static str,
+    pub step_timer: &'static str,
+    pub step_priority: &'static str,
+    pub step_wsl: &'static str,
+    pub step_restore_wifi: &'static str,
+    pub step_restore_timer: &'static str,
+    pub step_restore_priority: &'static str,
+    pub step_stop_service: &'static str,
+    pub step_close_app: &'static str,
+    pub step_start_service: &'static str,
+    pub step_open_app: &'static str,
+}
+
+impl Strings {
+    pub fn remove_question(&self, label: &str) -> String {
+        format!("{} {label}?", self.remove_question_prefix)
+    }
+
+    pub fn step_text(&self, step: &SessionStep, label: &str) -> String {
+        let verb = match step {
+            SessionStep::Pause(target) => match target.kind {
+                TargetKind::Service => self.step_stop_service,
+                TargetKind::App => self.step_close_app,
+            },
+            SessionStep::Resume(target) => match target.kind {
+                TargetKind::Service => self.step_start_service,
+                TargetKind::App => self.step_open_app,
+            },
+            SessionStep::TuneWifi => return self.step_wifi.to_owned(),
+            SessionStep::SetTimer => return self.step_timer.to_owned(),
+            SessionStep::RaisePriority => return self.step_priority.to_owned(),
+            SessionStep::ShutdownWsl => return self.step_wsl.to_owned(),
+            SessionStep::RestoreWifi => return self.step_restore_wifi.to_owned(),
+            SessionStep::RestoreTimer => return self.step_restore_timer.to_owned(),
+            SessionStep::RestorePriority => return self.step_restore_priority.to_owned(),
+        };
+        format!("{verb} {label}")
+    }
 }
 
 pub fn strings(locale: Locale) -> &'static Strings {
@@ -97,6 +157,37 @@ static ES_STRINGS: Strings = Strings {
     tray_idle: "VR Pulse",
     tray_active: "VR Pulse · Modo VR Activo",
     tray_update_prefix: "VR Pulse · Actualización",
+    count_of: "de",
+    search_placeholder: "Buscar app o servicio…",
+    section_running: "Abierto ahora",
+    section_all: "Todo en este PC",
+    search_wider: "Buscar también lo que no está abierto",
+    searching: "Buscando…",
+    no_results: "Sin resultados",
+    already_added: "En la lista",
+    kind_app: "App",
+    kind_service: "Servicio",
+    processes_suffix: "procesos",
+    missing_target: "No existe en este PC",
+    empty_list: "La lista está vacía",
+    remove: "Quitar",
+    remove_question_prefix: "¿Quitar",
+    cancel: "Cancelar",
+    cancelling: "Cancelando…",
+    failed_pause_suffix: "sin pausar",
+    failed_resume_suffix: "sin restaurar",
+    vr_exe_prefix: "Activar Modo VR con",
+    step_wifi: "Ajustando el Wi-Fi",
+    step_timer: "Ajustando el timer",
+    step_priority: "Subiendo la prioridad de VR",
+    step_wsl: "Apagando WSL2",
+    step_restore_wifi: "Restaurando el Wi-Fi",
+    step_restore_timer: "Restaurando el timer",
+    step_restore_priority: "Restaurando la prioridad",
+    step_stop_service: "Deteniendo",
+    step_close_app: "Cerrando",
+    step_start_service: "Iniciando",
+    step_open_app: "Abriendo",
 };
 
 static EN_STRINGS: Strings = Strings {
@@ -132,4 +223,55 @@ static EN_STRINGS: Strings = Strings {
     tray_idle: "VR Pulse",
     tray_active: "VR Pulse · VR Mode Active",
     tray_update_prefix: "VR Pulse · Update",
+    count_of: "of",
+    search_placeholder: "Search apps or services…",
+    section_running: "Running now",
+    section_all: "Everything on this PC",
+    search_wider: "Also search what is not running",
+    searching: "Searching…",
+    no_results: "No results",
+    already_added: "In the list",
+    kind_app: "App",
+    kind_service: "Service",
+    processes_suffix: "processes",
+    missing_target: "Not found on this PC",
+    empty_list: "The list is empty",
+    remove: "Remove",
+    remove_question_prefix: "Remove",
+    cancel: "Cancel",
+    cancelling: "Cancelling…",
+    failed_pause_suffix: "not paused",
+    failed_resume_suffix: "not restored",
+    vr_exe_prefix: "Turn on VR Mode with",
+    step_wifi: "Tuning Wi-Fi",
+    step_timer: "Setting the timer",
+    step_priority: "Raising VR priority",
+    step_wsl: "Shutting down WSL2",
+    step_restore_wifi: "Restoring Wi-Fi",
+    step_restore_timer: "Restoring the timer",
+    step_restore_priority: "Restoring priority",
+    step_stop_service: "Stopping",
+    step_close_app: "Closing",
+    step_start_service: "Starting",
+    step_open_app: "Opening",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::TargetRef;
+
+    #[test]
+    fn step_text_names_the_action_and_the_target_in_both_languages() {
+        let stop = SessionStep::Pause(TargetRef::service("WSearch"));
+        let open = SessionStep::Resume(TargetRef::app("qbittorrent.exe"));
+        let es = strings(Locale::Es);
+        let en = strings(Locale::En);
+        assert_eq!(es.step_text(&stop, "Search"), "Deteniendo Search");
+        assert_eq!(en.step_text(&stop, "Search"), "Stopping Search");
+        assert_eq!(es.step_text(&open, "qBittorrent"), "Abriendo qBittorrent");
+        assert_eq!(en.step_text(&SessionStep::TuneWifi, ""), "Tuning Wi-Fi");
+        assert_eq!(es.remove_question("gemini"), "¿Quitar gemini?");
+        assert_eq!(en.remove_question("gemini"), "Remove gemini?");
+    }
+}

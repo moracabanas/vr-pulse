@@ -1,3 +1,4 @@
+use crate::catalog::{CatalogEntry, TargetKind, TargetRef, is_protected};
 use crate::error::DomainError;
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +96,7 @@ impl Default for AppConfig {
                 },
                 ManagedService {
                     name: "WSearch".to_owned(),
-                    label: "WSearch".to_owned(),
+                    label: "Windows Search".to_owned(),
                     enabled: true,
                 },
                 ManagedService {
@@ -130,6 +131,13 @@ impl Default for AppConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseTarget {
+    pub target: TargetRef,
+    pub label: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddedTarget {
     Service(String),
     Process(String),
@@ -155,6 +163,117 @@ impl AppConfig {
         } else if self.hysteresis_seconds > 300 {
             self.hysteresis_seconds = 300;
         }
+        for service in &mut self.services {
+            if service.name == "WSearch" && service.label == "WSearch" {
+                service.label = "Windows Search".to_owned();
+            }
+        }
+    }
+
+    pub fn targets(&self) -> Vec<PauseTarget> {
+        let services = self.services.iter().map(|item| PauseTarget {
+            target: TargetRef::service(item.name.clone()),
+            label: item.label.clone(),
+            enabled: item.enabled,
+        });
+        let apps = self.processes.iter().map(|item| PauseTarget {
+            target: TargetRef::app(item.executable.clone()),
+            label: item.label.clone(),
+            enabled: item.enabled,
+        });
+        services.chain(apps).collect()
+    }
+
+    pub fn contains_target(&self, target: &TargetRef) -> bool {
+        self.targets()
+            .iter()
+            .any(|item| target.matches(item.target.kind, &item.target.id))
+    }
+
+    pub fn label_for(&self, target: &TargetRef) -> Option<String> {
+        self.targets()
+            .into_iter()
+            .find(|item| target.matches(item.target.kind, &item.target.id))
+            .map(|item| item.label)
+    }
+
+    pub fn is_vr_target(&self, target: &TargetRef) -> bool {
+        target.kind == TargetKind::App
+            && self
+                .vr_priority_targets
+                .iter()
+                .chain(&self.custom_vr_executables)
+                .any(|exe| exe.eq_ignore_ascii_case(&target.id))
+    }
+
+    pub fn toggle_target(&mut self, target: &TargetRef) -> bool {
+        let slot = match target.kind {
+            TargetKind::Service => self
+                .services
+                .iter_mut()
+                .find(|item| target.matches(TargetKind::Service, &item.name))
+                .map(|item| &mut item.enabled),
+            TargetKind::App => self
+                .processes
+                .iter_mut()
+                .find(|item| target.matches(TargetKind::App, &item.executable))
+                .map(|item| &mut item.enabled),
+        };
+        match slot {
+            Some(enabled) => {
+                *enabled = !*enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn remove_target(&mut self, target: &TargetRef) -> bool {
+        let before = self.services.len() + self.processes.len();
+        self.services
+            .retain(|item| !target.matches(TargetKind::Service, &item.name));
+        self.processes
+            .retain(|item| !target.matches(TargetKind::App, &item.executable));
+        self.services.len() + self.processes.len() < before
+    }
+
+    pub fn add_catalog_entry(&mut self, entry: &CatalogEntry) -> Result<(), DomainError> {
+        let target = &entry.target;
+        if is_protected(target) || self.is_vr_target(target) {
+            return Err(DomainError::Config(format!(
+                "{} cannot be paused",
+                target.id
+            )));
+        }
+        if self.contains_target(target) {
+            return Ok(());
+        }
+        match target.kind {
+            TargetKind::Service => self.services.push(ManagedService {
+                name: target.id.clone(),
+                label: entry.display_name.clone(),
+                enabled: true,
+            }),
+            TargetKind::App => self.processes.push(ManagedProcess {
+                executable: target.id.clone(),
+                label: entry.display_name.clone(),
+                enabled: true,
+                relaunch_on_exit: true,
+            }),
+        }
+        Ok(())
+    }
+
+    pub fn add_vr_executable(&mut self, raw: &str) -> Result<String, DomainError> {
+        let exe = normalize_exe_name(raw)?;
+        if !self
+            .custom_vr_executables
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&exe))
+        {
+            self.custom_vr_executables.push(exe.clone());
+        }
+        Ok(exe)
     }
 
     pub fn cycle_hysteresis(&mut self) {
@@ -298,5 +417,104 @@ mod tests {
         assert_eq!(cfg.hysteresis_seconds, 5);
         cfg.cycle_hysteresis();
         assert_eq!(cfg.hysteresis_seconds, 15);
+    }
+
+    fn catalog_entry(target: TargetRef, name: &str) -> CatalogEntry {
+        CatalogEntry {
+            target,
+            display_name: name.to_owned(),
+            running: true,
+            instances: 1,
+            memory_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn removing_every_target_survives_a_save_and_reload() {
+        let mut cfg = AppConfig::default();
+        for item in cfg.targets() {
+            assert!(cfg.remove_target(&item.target));
+            assert!(!cfg.remove_target(&item.target));
+            let reloaded = AppConfig::from_toml_str(&cfg.to_toml_string().unwrap()).unwrap();
+            assert_eq!(reloaded, cfg);
+        }
+        assert!(cfg.targets().is_empty());
+    }
+
+    #[test]
+    fn removing_only_apps_or_only_services_survives_a_reload() {
+        for kind in [TargetKind::App, TargetKind::Service] {
+            let mut cfg = AppConfig::default();
+            for item in cfg.targets() {
+                if item.target.kind == kind {
+                    cfg.remove_target(&item.target);
+                }
+            }
+            let reloaded = AppConfig::from_toml_str(&cfg.to_toml_string().unwrap()).unwrap();
+            assert_eq!(reloaded, cfg);
+        }
+    }
+
+    #[test]
+    fn removal_and_toggle_ignore_case_and_respect_kind() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.remove_target(&TargetRef::app("Parsec")));
+        assert!(cfg.toggle_target(&TargetRef::service("PARSEC")));
+        assert!(!cfg.services[0].enabled);
+        assert!(cfg.remove_target(&TargetRef::service("parsec")));
+        assert!(!cfg.toggle_target(&TargetRef::service("Parsec")));
+        assert!(cfg.contains_target(&TargetRef::app("PARSECD.EXE")));
+    }
+
+    #[test]
+    fn catalog_entries_are_added_once_and_protected_ones_are_rejected() {
+        let mut cfg = AppConfig::default();
+        let gemini = catalog_entry(TargetRef::app("GeminiAppLauncher.exe"), "Gemini");
+        cfg.add_catalog_entry(&gemini).unwrap();
+        cfg.add_catalog_entry(&gemini).unwrap();
+        let copies = cfg
+            .targets()
+            .iter()
+            .filter(|item| item.target == gemini.target)
+            .count();
+        assert_eq!(copies, 1);
+        assert_eq!(cfg.label_for(&gemini.target).as_deref(), Some("Gemini"));
+        for blocked in [
+            TargetRef::app("lsass.exe"),
+            TargetRef::app("VRSERVER.exe"),
+            TargetRef::service("RpcSs"),
+        ] {
+            assert!(cfg.add_catalog_entry(&catalog_entry(blocked, "x")).is_err());
+        }
+    }
+
+    #[test]
+    fn config_written_by_first_release_loads_with_all_entries() {
+        let raw = r#"
+hysteresis_seconds = 30
+custom_vr_executables = []
+
+[[services]]
+name = "WSearch"
+label = "WSearch"
+enabled = false
+
+[[services]]
+name = "gemini"
+label = "gemini"
+enabled = true
+
+[[processes]]
+executable = "qbittorrent.exe"
+label = "qBittorrent"
+enabled = true
+relaunch_on_exit = true
+"#;
+        let cfg = AppConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.targets().len(), 3);
+        assert_eq!(cfg.hysteresis_seconds, 30);
+        assert_eq!(cfg.services[0].label, "Windows Search");
+        assert!(!cfg.services[0].enabled);
+        assert!(cfg.contains_target(&TargetRef::service("gemini")));
     }
 }

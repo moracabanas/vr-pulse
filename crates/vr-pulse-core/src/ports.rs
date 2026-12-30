@@ -1,3 +1,4 @@
+use crate::catalog::CatalogEntry;
 use crate::error::DomainError;
 use serde::{Deserialize, Serialize};
 
@@ -98,4 +99,10 @@ pub trait SystemTelemetryPort: Send + Sync {
 
 pub trait ClockPort: Send + Sync {
     fn now_epoch_ms(&self) -> u64;
+}
+
+pub trait CatalogPort: Send + Sync {
+    fn services(&self) -> Result<Vec<CatalogEntry>, DomainError>;
+    fn running_apps(&self) -> Result<Vec<CatalogEntry>, DomainError>;
+    fn installed_apps(&self) -> Result<Vec<CatalogEntry>, DomainError>;
 }

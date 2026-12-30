@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod catalog;
 pub mod detector;
 pub mod paths;
 pub mod process;

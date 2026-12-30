@@ -25,6 +25,7 @@ use vr_pulse_core::i18n::{Locale, strings};
 use vr_pulse_core::ports::{
     AutostartPort, DetectedVrSession, SystemTelemetryPort, TelemetrySnapshot, VrDetectorPort,
 };
+use vr_pulse_core::progress::SilentObserver;
 use vr_pulse_core::updater::{UpdateAvailability, UpdateManifest};
 use vr_pulse_win::autostart::WinAutostartAdapter;
 use vr_pulse_win::detector::HybridVrDetector;
@@ -422,6 +423,7 @@ impl SharedState {
                     wsl: &self.wsl,
                     store: &self.store,
                     clock: &self.clock,
+                    observer: &SilentObserver,
                 };
                 self.engine.deactivate(DeactivateReason::Manual, &ports)
             };
@@ -445,6 +447,7 @@ impl SharedState {
                     wsl: &self.wsl,
                     store: &self.store,
                     clock: &self.clock,
+                    observer: &SilentObserver,
                 };
                 self.engine
                     .activate(&cfg, TriggerSource::Manual, None, &ports)
@@ -638,6 +641,7 @@ impl SharedState {
                     wsl: &self.wsl,
                     store: &self.store,
                     clock: &self.clock,
+                    observer: &SilentObserver,
                 };
                 let _ = self
                     .engine
@@ -695,6 +699,7 @@ impl SharedState {
                             wsl: &self.wsl,
                             store: &self.store,
                             clock: &self.clock,
+                            observer: &SilentObserver,
                         };
                         self.engine
                             .on_vr_detection_tick(&cfg, detected, &ports)
@@ -752,6 +757,7 @@ impl SharedState {
                             wsl: &self.wsl,
                             store: &self.store,
                             clock: &self.clock,
+                            observer: &SilentObserver,
                         };
                         let _ = self
                             .engine
@@ -791,6 +797,7 @@ impl SharedState {
                 wsl: &self.wsl,
                 store: &self.store,
                 clock: &self.clock,
+                observer: &SilentObserver,
             };
             let _ = self.engine.deactivate(DeactivateReason::AppExit, &ports);
         }
@@ -1451,6 +1458,7 @@ pub fn run_app(verify_capture_dir: Option<PathBuf>) -> Result<(), String> {
                 wsl: &state.wsl,
                 store: &state.store,
                 clock: &state.clock,
+                observer: &SilentObserver,
             };
             state.engine.recover_orphaned_snapshot(&ports)
         };
