@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Strict pstack, clippy, and test gate
+        shell: pwsh
+        run: |
+          node scripts/check-pstack.mjs
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $version = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          cargo build --release -p vr-pulse-app
+          cargo build --release -p vr-pulse-signer
+
+      - name: Build Inno Setup installer and portable archive
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc installer\vr-pulse.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path target\release\vr-pulse.exe, README.md, LICENSE -DestinationPath dist\vr-pulse-x64-portable.zip -Force
+
+      - name: Generate SHA-256 checksums, latest.json, and Ed25519 signature
+        shell: pwsh
+        env:
+          VR_PULSE_SIGNING_KEY: ${{ secrets.VR_PULSE_SIGNING_KEY }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $version = "${{ steps.ver.outputs.version }}"
+          $signer = "target\release\vr-pulse-signer.exe"
+          $installerSha = (& $signer sha256 dist\vr-pulse-setup-x64.exe).Trim()
+          $portableSha = (& $signer sha256 dist\vr-pulse-x64-portable.zip).Trim()
+
+          @(
+            "$installerSha  vr-pulse-setup-x64.exe"
+            "$portableSha  vr-pulse-x64-portable.zip"
+          ) | Set-Content -Path dist\SHA256SUMS.txt -Encoding ASCII
+
+          $manifest = [ordered]@{
+            version = $version
+            tag = $tag
+            installer_url = "https://github.com/${{ github.repository }}/releases/download/$tag/vr-pulse-setup-x64.exe"
+            installer_sha256 = $installerSha
+            published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            notes_es = "Release $tag de VR Pulse"
+            notes_en = "VR Pulse $tag release"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Resolve-Path dist).Path + "\latest.json", ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+
+          & $signer sign dist\latest.json dist\latest.json.sig VR_PULSE_SIGNING_KEY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signer verify dist\latest.json dist\latest.json.sig a5a8ac8fc26a172480b5aea73f2721311c178cefff7d0e2d7692ae5397c942bc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          gh release create $tag `
+            dist\vr-pulse-setup-x64.exe `
+            dist\vr-pulse-x64-portable.zip `
+            dist\SHA256SUMS.txt `
+            dist\latest.json `
+            dist\latest.json.sig `
+            --title "VR Pulse $tag" `
+            --generate-notes
