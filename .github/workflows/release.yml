@@ -32,6 +32,8 @@ jobs:
 
       - name: Strict pstack, clippy, and test gate
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           node scripts/check-pstack.mjs
           cargo fmt --all -- --check

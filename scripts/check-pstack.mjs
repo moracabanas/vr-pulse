@@ -233,6 +233,13 @@ function checkBoundaryViolations(relPath, strippedCode) {
       /\bWlanSetInterface\b/,
       /\bOpenSCManagerW\b/,
       /\bNtSetTimerResolution\b/,
+      /\bEnumServicesStatusExW\b/,
+      /\bControlService\b/,
+      /\bStartServiceW\b/,
+      /\bCreateToolhelp32Snapshot\b/,
+      /\bTerminateProcess\b/,
+      /\bCreateProcessWithTokenW\b/,
+      /\bIShellLinkW\b/,
     ];
     for (const pattern of forbidden) {
       if (pattern.test(strippedCode)) {
@@ -243,11 +250,73 @@ function checkBoundaryViolations(relPath, strippedCode) {
   return issues;
 }
 
+function readWorkspacePackageVersion() {
+  const cargoPath = join(ROOT, 'Cargo.toml');
+  if (!existsSync(cargoPath)) {
+    return null;
+  }
+  const lines = readFileSync(cargoPath, 'utf8').split(/\r?\n/);
+  let inSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) {
+      inSection = trimmed === '[workspace.package]';
+      continue;
+    }
+    if (!inSection) {
+      continue;
+    }
+    const match = line.match(/^\s*version\s*=\s*"([^"]+)"/);
+    if (match) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+function readInstallerFallbackVersion() {
+  const issPath = join(ROOT, 'installer/vr-pulse.iss');
+  if (!existsSync(issPath)) {
+    return null;
+  }
+  const match = readFileSync(issPath, 'utf8').match(/#define\s+MyAppVersion\s+"([^"]+)"/);
+  return match ? match[1] : null;
+}
+
 const errors = [];
 
 for (const reqFile of REQUIRED_FEATURE_FILES) {
   if (!existsSync(join(ROOT, reqFile))) {
     errors.push(`Missing required pstack feature map: ${reqFile}`);
+  }
+}
+
+const workspaceVersion = readWorkspacePackageVersion();
+const installerVersion = readInstallerFallbackVersion();
+
+if (workspaceVersion === null) {
+  errors.push('Version check failed: Cargo.toml has no version under [workspace.package].');
+} else if (installerVersion === null) {
+  errors.push('Version check failed: installer/vr-pulse.iss has no fallback #define MyAppVersion "x.y.z".');
+} else if (workspaceVersion !== installerVersion) {
+  errors.push(
+    `Version mismatch: Cargo.toml [workspace.package] version is "${workspaceVersion}" but installer/vr-pulse.iss fallback MyAppVersion is "${installerVersion}". Keep both versions equal so packaged builds and updater checks agree.`,
+  );
+}
+
+const releaseTag = process.env.RELEASE_TAG;
+if (releaseTag !== undefined && releaseTag.trim() !== '') {
+  if (workspaceVersion === null) {
+    errors.push(
+      `RELEASE_TAG mismatch: RELEASE_TAG is "${releaseTag}" but Cargo.toml [workspace.package] version is missing. A tag that does not match the binary version makes every installed app offer the same update forever.`,
+    );
+  } else {
+    const expectedTag = `v${workspaceVersion}`;
+    if (releaseTag !== expectedTag) {
+      errors.push(
+        `RELEASE_TAG mismatch: RELEASE_TAG is "${releaseTag}" but Cargo.toml [workspace.package] version is "${workspaceVersion}", expected "${expectedTag}". A tag that does not match the binary version makes every installed app offer the same update forever.`,
+      );
+    }
   }
 }
 

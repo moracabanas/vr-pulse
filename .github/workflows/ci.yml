@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  verify:
+  lint:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +30,26 @@ jobs:
       - name: Clippy strict check
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Workspace unit tests
         run: cargo test --workspace
+
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Release build check
         run: cargo build --release -p vr-pulse-app
