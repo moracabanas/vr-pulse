@@ -1,18 +1,19 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use vr_pulse_core::catalog::TargetRef;
 use vr_pulse_core::config::AppConfig;
 use vr_pulse_core::engine::{
-    DeactivateReason, EnginePorts, EngineStatus, TriggerSource, VrSessionEngine,
+    ActivationSummary, DeactivateReason, DeactivationSummary, EnginePorts, EngineStatus,
+    TickOutcome, TriggerSource, VrSessionEngine,
 };
 use vr_pulse_core::error::DomainError;
 use vr_pulse_core::ports::{
     ClockPort, DetectedVrSession, ProcessPort, ServicePort, StateStorePort, TimerPort, WlanPort,
     WslPort,
 };
-use vr_pulse_core::progress::{SessionObserver, SessionStep, StepProgress};
+use vr_pulse_core::progress::{SessionObserver, StepProgress};
 
 pub struct EngineAdapters {
     pub services: Box<dyn ServicePort>,
@@ -265,50 +266,40 @@ impl Drop for SessionHandle {
 }
 
 #[derive(Default)]
-struct JobTrace {
-    steps: usize,
-    current_target: Option<TargetRef>,
+struct JobReport {
+    warnings: Vec<String>,
     failed_restores: Vec<TargetRef>,
-    failure_texts: Vec<String>,
 }
 
-struct TracedPorts<'a> {
-    services: &'a dyn ServicePort,
-    processes: &'a dyn ProcessPort,
+impl JobReport {
+    fn activated(summary: ActivationSummary) -> Self {
+        Self {
+            warnings: summary.warnings,
+            failed_restores: if summary.cancelled {
+                summary.failed
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn deactivated(summary: DeactivationSummary) -> Self {
+        Self {
+            warnings: summary.warnings,
+            failed_restores: summary.failed,
+        }
+    }
+}
+
+struct WorkerObserver<'a> {
     shared: &'a Shared,
     reporter: &'a Reporter,
-    trace: Mutex<JobTrace>,
+    steps: AtomicUsize,
 }
 
-impl TracedPorts<'_> {
-    fn trace(&self) -> MutexGuard<'_, JobTrace> {
-        self.trace.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn note<T>(
-        &self,
-        result: Result<T, DomainError>,
-        failed_restore: Option<TargetRef>,
-    ) -> Result<T, DomainError> {
-        if let Err(err) = &result {
-            let mut trace = self.trace();
-            trace.failure_texts.push(err.to_string());
-            trace.failed_restores.extend(failed_restore);
-        }
-        result
-    }
-}
-
-impl SessionObserver for TracedPorts<'_> {
+impl SessionObserver for WorkerObserver<'_> {
     fn on_step(&self, progress: &StepProgress) {
-        {
-            let mut trace = self.trace();
-            trace.steps += 1;
-            trace.current_target = match &progress.step {
-                SessionStep::Pause(target) | SessionStep::Resume(target) => Some(target.clone()),
-                _ => None,
-            };
-        }
+        self.steps.fetch_add(1, Ordering::SeqCst);
         self.shared.engaged.store(true, Ordering::SeqCst);
         (self.reporter.emit)(SessionEvent::Step(progress.clone()));
     }
@@ -318,59 +309,21 @@ impl SessionObserver for TracedPorts<'_> {
     }
 }
 
-impl ServicePort for TracedPorts<'_> {
-    fn is_running(&self, service_name: &str) -> Result<bool, DomainError> {
-        self.note(self.services.is_running(service_name), None)
-    }
-
-    fn stop(&self, service_name: &str) -> Result<(), DomainError> {
-        self.note(self.services.stop(service_name), None)
-    }
-
-    fn start(&self, service_name: &str) -> Result<(), DomainError> {
-        self.note(
-            self.services.start(service_name),
-            Some(TargetRef::service(service_name)),
-        )
-    }
-}
-
-impl ProcessPort for TracedPorts<'_> {
-    fn terminate_by_name(&self, executable: &str) -> Result<Option<String>, DomainError> {
-        self.note(self.processes.terminate_by_name(executable), None)
-    }
-
-    fn relaunch_minimized(&self, full_path: &str) -> Result<(), DomainError> {
-        let target = self.trace().current_target.clone();
-        self.note(self.processes.relaunch_minimized(full_path), target)
-    }
-
-    fn set_high_priority(&self, executable: &str) -> Result<bool, DomainError> {
-        self.processes.set_high_priority(executable)
-    }
-
-    fn restore_normal_priority(&self, executable: &str) -> Result<(), DomainError> {
-        self.processes.restore_normal_priority(executable)
-    }
-}
-
 fn run_worker(shared: &Shared, adapters: EngineAdapters, reporter: &Reporter) {
-    let traced = TracedPorts {
-        services: &*adapters.services,
-        processes: &*adapters.processes,
+    let observer = WorkerObserver {
         shared,
         reporter,
-        trace: Mutex::new(JobTrace::default()),
+        steps: AtomicUsize::new(0),
     };
     let ports = EnginePorts {
-        services: &traced,
-        processes: &traced,
+        services: &*adapters.services,
+        processes: &*adapters.processes,
         wlan: &*adapters.wlan,
         timer: &*adapters.timer,
         wsl: &*adapters.wsl,
         store: &*adapters.store,
         clock: &*adapters.clock,
-        observer: &traced,
+        observer: &observer,
     };
     let mut worker = Worker {
         engine: VrSessionEngine::new(),
@@ -382,28 +335,22 @@ fn run_worker(shared: &Shared, adapters: EngineAdapters, reporter: &Reporter) {
 
     loop {
         let (op, job, config) = shared.next_job();
-        *traced.trace() = JobTrace::default();
+        observer.steps.store(0, Ordering::SeqCst);
         let status_before = worker.engine.status().clone();
 
-        let (command, warnings) = match job {
+        let (command, report) = match job {
             Job::Command(command) => (Some(command), worker.run_command(command, &config)),
-            Job::DetectionTick(detected) => {
-                worker.run_tick(&config, detected);
-                (None, std::mem::take(&mut traced.trace().failure_texts))
-            }
+            Job::DetectionTick(detected) => (None, worker.run_tick(&config, detected)),
         };
-        for warning in warnings {
+        for warning in report.warnings {
             (reporter.log)(&format!("warning: {warning}"));
         }
 
-        let changed = {
-            let mut trace = traced.trace();
-            let changed = trace.steps > 0 || *worker.engine.status() != status_before;
-            if changed {
-                failed_restores = std::mem::take(&mut trace.failed_restores);
-            }
-            changed
-        };
+        let changed =
+            observer.steps.load(Ordering::SeqCst) > 0 || *worker.engine.status() != status_before;
+        if changed {
+            failed_restores = report.failed_restores;
+        }
         shared.finish_job(worker.engine.is_active());
         if command == Some(Command::Shutdown) {
             return;
@@ -429,16 +376,16 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    fn run_command(&mut self, command: Command, config: &AppConfig) -> Vec<String> {
+    fn run_command(&mut self, command: Command, config: &AppConfig) -> JobReport {
         match command {
             Command::RecoverOrphan => self.recover_orphan(),
-            Command::TurnOn if self.held_for_update => Vec::new(),
+            Command::TurnOn if self.held_for_update => JobReport::default(),
             Command::TurnOn => self.turn_on(config),
             Command::TurnOff => self.turn_off(),
             Command::EmergencyRestore => {
-                let warnings = self.deactivate(DeactivateReason::EmergencyRestore);
+                let report = self.deactivate(DeactivateReason::EmergencyRestore);
                 (self.log)("emergency system restore executed");
-                warnings
+                report
             }
             Command::PrepareUpdate => {
                 self.held_for_update = true;
@@ -446,100 +393,117 @@ impl Worker<'_> {
             }
             Command::ResumeAfterFailedUpdate => {
                 self.held_for_update = false;
-                Vec::new()
+                JobReport::default()
             }
-            Command::ReportStatus => Vec::new(),
+            Command::ReportStatus => JobReport::default(),
             Command::Shutdown => self.deactivate_if_active(DeactivateReason::AppExit),
         }
     }
 
-    fn run_tick(&mut self, config: &AppConfig, detected: Option<DetectedVrSession>) {
-        if !self.held_for_update {
-            let _ = self
-                .engine
-                .on_vr_detection_tick(config, detected, self.ports);
+    fn run_tick(&mut self, config: &AppConfig, detected: Option<DetectedVrSession>) -> JobReport {
+        if self.held_for_update {
+            return JobReport::default();
+        }
+        match self
+            .engine
+            .on_vr_detection_tick(config, detected, self.ports)
+        {
+            Ok(TickOutcome::Unchanged) => JobReport::default(),
+            Ok(TickOutcome::Activated(summary)) => {
+                self.log_activation("automatically", &summary);
+                JobReport::activated(summary)
+            }
+            Ok(TickOutcome::Deactivated(summary)) => {
+                self.log_deactivation("automatically", &summary);
+                JobReport::deactivated(summary)
+            }
+            Err(err) => self.failed("VR detection error", &err),
         }
     }
 
-    fn recover_orphan(&mut self) -> Vec<String> {
+    fn recover_orphan(&mut self) -> JobReport {
         match self.engine.recover_orphaned_snapshot(self.ports) {
             Ok(Some(summary)) => {
                 (self.log)(&format!(
                     "recovered orphaned VR snapshot on startup (restored {} services)",
                     summary.restored_services
                 ));
-                summary.warnings
+                JobReport::deactivated(summary)
             }
-            Ok(None) => Vec::new(),
-            Err(err) => {
-                (self.log)(&format!("VR snapshot recovery error: {err}"));
-                Vec::new()
-            }
+            Ok(None) => JobReport::default(),
+            Err(err) => self.failed("VR snapshot recovery error", &err),
         }
     }
 
-    fn turn_on(&mut self, config: &AppConfig) -> Vec<String> {
+    fn turn_on(&mut self, config: &AppConfig) -> JobReport {
         let was_active = self.engine.is_active();
         match self
             .engine
             .activate(config, TriggerSource::Manual, None, self.ports)
         {
-            Ok(_) if was_active => Vec::new(),
+            Ok(_) if was_active => JobReport::default(),
             Ok(summary) => {
-                if summary.cancelled {
-                    (self.log)("VR Mode activation cancelled, system restored");
-                } else {
-                    (self.log)(&format!(
-                        "VR Mode activated manually (paused={}, wifi_scan_blocked={}, timer_0.5ms={}, warnings={})",
-                        summary.paused_count,
-                        summary.wifi_scan_blocked,
-                        summary.timer_half_ms,
-                        summary.warnings.len()
-                    ));
-                }
-                summary.warnings
+                self.log_activation("manually", &summary);
+                JobReport::activated(summary)
             }
-            Err(err) => {
-                (self.log)(&format!("VR activate error: {err}"));
-                Vec::new()
-            }
+            Err(err) => self.failed("VR activate error", &err),
         }
     }
 
-    fn turn_off(&mut self) -> Vec<String> {
+    fn turn_off(&mut self) -> JobReport {
         if !self.engine.is_active() {
-            return Vec::new();
+            return JobReport::default();
         }
         match self.engine.deactivate(DeactivateReason::Manual, self.ports) {
             Ok(summary) => {
-                (self.log)(&format!(
-                    "VR Mode deactivated manually (restored {} services, {} processes, {} warnings)",
-                    summary.restored_services,
-                    summary.relaunched_processes,
-                    summary.warnings.len()
-                ));
-                summary.warnings
+                self.log_deactivation("manually", &summary);
+                JobReport::deactivated(summary)
             }
-            Err(err) => {
-                (self.log)(&format!("VR deactivate error: {err}"));
-                Vec::new()
-            }
+            Err(err) => self.failed("VR deactivate error", &err),
         }
     }
 
-    fn deactivate_if_active(&mut self, reason: DeactivateReason) -> Vec<String> {
+    fn deactivate_if_active(&mut self, reason: DeactivateReason) -> JobReport {
         if self.engine.is_active() {
             self.deactivate(reason)
         } else {
-            Vec::new()
+            JobReport::default()
         }
     }
 
-    fn deactivate(&mut self, reason: DeactivateReason) -> Vec<String> {
+    fn deactivate(&mut self, reason: DeactivateReason) -> JobReport {
         match self.engine.deactivate(reason, self.ports) {
-            Ok(summary) => summary.warnings,
-            Err(err) => vec![err.to_string()],
+            Ok(summary) => JobReport::deactivated(summary),
+            Err(err) => self.failed("VR deactivate error", &err),
         }
+    }
+
+    fn failed(&self, what: &str, err: &DomainError) -> JobReport {
+        (self.log)(&format!("{what}: {err}"));
+        JobReport::default()
+    }
+
+    fn log_activation(&self, how: &str, summary: &ActivationSummary) {
+        if summary.cancelled {
+            (self.log)("VR Mode activation cancelled, system restored");
+            return;
+        }
+        (self.log)(&format!(
+            "VR Mode activated {how} (paused={}, wifi_scan_blocked={}, timer_0.5ms={}, warnings={})",
+            summary.paused_count,
+            summary.wifi_scan_blocked,
+            summary.timer_half_ms,
+            summary.warnings.len()
+        ));
+    }
+
+    fn log_deactivation(&self, how: &str, summary: &DeactivationSummary) {
+        (self.log)(&format!(
+            "VR Mode deactivated {how} (restored {} services, {} processes, {} warnings)",
+            summary.restored_services,
+            summary.relaunched_processes,
+            summary.warnings.len()
+        ));
     }
 }
 
@@ -547,10 +511,11 @@ impl Worker<'_> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::atomic::AtomicU64;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::{Duration, Instant};
     use vr_pulse_core::ports::{ActiveSnapshot, WlanSnapshot};
+    use vr_pulse_core::progress::SessionStep;
 
     #[derive(Default)]
     struct World {
@@ -1018,6 +983,7 @@ mod tests {
     #[test]
     fn an_orphaned_session_is_recovered_first() {
         let world = World::default();
+        world.stopped.lock().unwrap().insert("WSearch".to_owned());
         *world.stored.lock().unwrap() = Some(ActiveSnapshot {
             activated_epoch_ms: 1,
             trigger_label: "Manual".to_owned(),

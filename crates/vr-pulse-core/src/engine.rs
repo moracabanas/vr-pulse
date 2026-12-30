@@ -43,6 +43,13 @@ pub struct DeactivationSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TickOutcome {
+    Unchanged,
+    Activated(ActivationSummary),
+    Deactivated(DeactivationSummary),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineStatus {
     Inactive,
     Active {
@@ -258,26 +265,26 @@ impl VrSessionEngine {
         config: &AppConfig,
         detected: Option<DetectedVrSession>,
         ports: &EnginePorts<'_>,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<TickOutcome, DomainError> {
         if !config.autostart_with_vr_games {
             self.vr_lost_since_ms = None;
             self.suppressed_auto_until_idle = false;
-            return Ok(false);
+            return Ok(TickOutcome::Unchanged);
         }
 
         match detected {
             Some(session) => {
                 self.vr_lost_since_ms = None;
                 if self.is_active() || self.suppressed_auto_until_idle {
-                    return Ok(false);
+                    return Ok(TickOutcome::Unchanged);
                 }
                 self.activate(
                     config,
                     TriggerSource::AutoVr(session.source_name),
                     session.executable_name.as_deref(),
                     ports,
-                )?;
-                Ok(self.is_active())
+                )
+                .map(TickOutcome::Activated)
             }
             None => {
                 self.suppressed_auto_until_idle = false;
@@ -290,21 +297,21 @@ impl VrSessionEngine {
                 );
                 if !is_auto_active {
                     self.vr_lost_since_ms = None;
-                    return Ok(false);
+                    return Ok(TickOutcome::Unchanged);
                 }
                 let now_ms = ports.clock.now_epoch_ms();
                 let hysteresis_ms = config.hysteresis_seconds.saturating_mul(1000);
                 match self.vr_lost_since_ms {
                     None => {
                         self.vr_lost_since_ms = Some(now_ms);
-                        Ok(false)
+                        Ok(TickOutcome::Unchanged)
                     }
                     Some(started_ms) => {
                         if now_ms.saturating_sub(started_ms) >= hysteresis_ms {
-                            self.deactivate(DeactivateReason::AutoTimeout, ports)?;
-                            Ok(true)
+                            self.deactivate(DeactivateReason::AutoTimeout, ports)
+                                .map(TickOutcome::Deactivated)
                         } else {
-                            Ok(false)
+                            Ok(TickOutcome::Unchanged)
                         }
                     }
                 }
@@ -570,6 +577,15 @@ mod tests {
     use crate::progress::{SilentObserver, StepProgress};
     use std::collections::HashSet;
     use std::sync::Mutex;
+
+    fn tick(
+        engine: &mut VrSessionEngine,
+        cfg: &AppConfig,
+        detected: Option<DetectedVrSession>,
+        ports: &EnginePorts<'_>,
+    ) -> bool {
+        engine.on_vr_detection_tick(cfg, detected, ports).unwrap() != TickOutcome::Unchanged
+    }
 
     struct FakeServices {
         running: Mutex<HashSet<String>>,
@@ -860,41 +876,25 @@ mod tests {
             source_name: "SteamVR".to_owned(),
             executable_name: Some("hlvr.exe".to_owned()),
         };
-        assert!(
-            engine
-                .on_vr_detection_tick(&cfg, Some(detected.clone()), &ports)
-                .unwrap()
-        );
+        assert!(tick(&mut engine, &cfg, Some(detected.clone()), &ports));
         assert!(engine.is_active());
 
-        assert!(!engine.on_vr_detection_tick(&cfg, None, &ports).unwrap());
+        assert!(!tick(&mut engine, &cfg, None, &ports));
         clock.advance(10_000);
-        assert!(!engine.on_vr_detection_tick(&cfg, None, &ports).unwrap());
+        assert!(!tick(&mut engine, &cfg, None, &ports));
         assert!(engine.is_active());
 
         clock.advance(5_000);
-        assert!(engine.on_vr_detection_tick(&cfg, None, &ports).unwrap());
+        assert!(tick(&mut engine, &cfg, None, &ports));
         assert!(!engine.is_active());
 
-        assert!(
-            engine
-                .on_vr_detection_tick(&cfg, Some(detected.clone()), &ports)
-                .unwrap()
-        );
+        assert!(tick(&mut engine, &cfg, Some(detected.clone()), &ports));
         engine.deactivate(DeactivateReason::Manual, &ports).unwrap();
-        assert!(
-            !engine
-                .on_vr_detection_tick(&cfg, Some(detected.clone()), &ports)
-                .unwrap()
-        );
+        assert!(!tick(&mut engine, &cfg, Some(detected.clone()), &ports));
         assert!(!engine.is_active());
 
-        assert!(!engine.on_vr_detection_tick(&cfg, None, &ports).unwrap());
-        assert!(
-            engine
-                .on_vr_detection_tick(&cfg, Some(detected), &ports)
-                .unwrap()
-        );
+        assert!(!tick(&mut engine, &cfg, None, &ports));
+        assert!(tick(&mut engine, &cfg, Some(detected), &ports));
         assert!(engine.is_active());
     }
 
@@ -1148,17 +1148,9 @@ mod tests {
             engine.deactivate(DeactivateReason::Manual, &ports).unwrap();
 
             let quiet = rig.ports(&services, &rig.store, &clock, &SilentObserver);
-            assert!(
-                !engine
-                    .on_vr_detection_tick(&cfg, Some(game.clone()), &quiet)
-                    .unwrap()
-            );
-            engine.on_vr_detection_tick(&cfg, None, &quiet).unwrap();
-            assert!(
-                engine
-                    .on_vr_detection_tick(&cfg, Some(game), &quiet)
-                    .unwrap()
-            );
+            assert!(!tick(&mut engine, &cfg, Some(game.clone()), &quiet));
+            tick(&mut engine, &cfg, None, &quiet);
+            assert!(tick(&mut engine, &cfg, Some(game), &quiet));
         }
     }
 

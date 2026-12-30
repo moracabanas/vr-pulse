@@ -119,6 +119,7 @@ impl Catalog {
             (
                 Reverse(entry.running),
                 *rank,
+                entry.display_name.chars().count(),
                 Reverse(entry.memory_bytes),
                 fold(&entry.display_name),
                 fold(&entry.target.id),
@@ -137,6 +138,7 @@ impl Catalog {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MatchRank {
+    Exact,
     NamePrefix,
     WordPrefix,
     Substring,
@@ -167,7 +169,9 @@ impl MinSome for Option<MatchRank> {
 }
 
 fn rank_text(text: &str, token: &str) -> Option<MatchRank> {
-    if text.starts_with(token) {
+    if text.strip_suffix(".exe").unwrap_or(text) == token {
+        Some(MatchRank::Exact)
+    } else if text.starts_with(token) {
         Some(MatchRank::NamePrefix)
     } else if text
         .split(|c: char| !c.is_alphanumeric())
@@ -401,6 +405,45 @@ mod tests {
         let hits = sample().search("ste", SearchScope::Everything, &AppConfig::default());
         assert_eq!(ids(&hits), ["steam.exe", "Steam Client Service"]);
         assert!(hits[0].entry.running);
+    }
+
+    #[test]
+    fn the_main_app_comes_before_its_heavier_helpers() {
+        let catalog = Catalog::new(
+            Vec::new(),
+            vec![
+                entry(
+                    TargetRef::app("steamwebhelper.exe"),
+                    "Steam Client WebHelper",
+                    true,
+                    972,
+                ),
+                entry(TargetRef::app("steam.exe"), "Steam", true, 158),
+                entry(
+                    TargetRef::app("GeminiCrashpadHandler.exe"),
+                    "Gemini Crashpad Handler",
+                    true,
+                    30,
+                ),
+                entry(
+                    TargetRef::app("GeminiAppLauncher.exe"),
+                    "Gemini Launcher",
+                    true,
+                    17,
+                ),
+            ],
+        );
+        let cfg = AppConfig::default();
+        for (query, first) in [
+            ("ste", "steam.exe"),
+            ("steam", "steam.exe"),
+            ("gem", "GeminiAppLauncher.exe"),
+        ] {
+            assert_eq!(
+                ids(&catalog.search(query, SearchScope::Running, &cfg))[0],
+                first
+            );
+        }
     }
 
     #[test]
