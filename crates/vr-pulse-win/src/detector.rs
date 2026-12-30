@@ -144,4 +144,12 @@ mod tests {
             Some("CityCarDriving2-Win64-Shipping.exe".to_owned())
         );
     }
+
+    #[test]
+    fn every_detected_vr_runtime_is_protected_from_being_paused() {
+        use vr_pulse_core::catalog::{TargetRef, is_protected};
+        for (executable, _) in KNOWN_VR_RUNTIMES {
+            assert!(is_protected(&TargetRef::app(*executable)), "{executable}");
+        }
+    }
 }

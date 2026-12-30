@@ -7,7 +7,13 @@ Ultra-lightweight pure-Rust native Windows 11 system tray app (`~3–6 MB RAM`, 
 - **Native Windows 11 Acrylic Tray Flyout** (`windows-rs` + Direct2D + DirectWrite): crisp Dark/Light auto-sync, full-row clickable controls, zero layout shift, inline Settings (`Principal ↔ ⚙ Ajustes`) with zero nested modals.
 - **One-click & Automatic VR Mode**:
   - **Start with Windows** (elevated Scheduled Task `VRPulseAutostart`, zero UAC popups).
-  - **Auto-enable with VR games**: hybrid near-zero-CPU detector for SteamVR, Meta Link, Virtual Desktop OpenXR/VDXR (including UEVR), and custom executables with configurable exit hysteresis (`5 s / 15 s / 30 s / 60 s`).
+  - **Auto-enable with VR games**: hybrid near-zero-CPU detector for SteamVR, Meta Link, Virtual Desktop OpenXR/VDXR (including UEVR), and custom executables with configurable exit hysteresis (`5 s / 15 s / 30 s / 60 s`). Type `vr:<exe>` in the pause list search to add a custom VR executable.
+  - **Responsive activation**: a progress bar and current step text show while VR Mode turns on/off; the engine runs on its own worker thread so the window never freezes. Clicking the switch while turning on cancels and restores.
+- **Pause in VR Mode** (`Settings -> Pause in VR Mode`):
+  - Every entry has a switch and an × with inline confirmation, presets included. Entries whose service does not exist are marked `Not found on this PC`.
+  - Instant search over running apps and services; a button widens it to Start Menu apps and all installed services. Only real apps/services can be added. Critical Windows processes and VR runtimes are excluded.
+  - Apps are asked to close first and forced after 3 seconds; they reopen as the normal user, not as administrator. Microsoft Store apps are supported too.
+  - Anything that could not be paused or restored is shown in the flyout.
 - **Low-Latency VR Optimizations (all reversible & crash-safe)**:
   - Blocks Windows periodic Wi-Fi background scanning and enables low-latency media streaming via native `WlanSetInterface` (`wlan_intf_opcode_background_scan_enabled = FALSE`, `wlan_intf_opcode_media_streaming_mode = TRUE`).
   - Sets Windows timer resolution to `0.5 ms` (`NtSetTimerResolution`) strictly during VR sessions.

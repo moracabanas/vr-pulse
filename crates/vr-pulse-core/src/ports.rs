@@ -1,3 +1,4 @@
+use crate::catalog::CatalogEntry;
 use crate::error::DomainError;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +53,8 @@ pub trait ServicePort: Send + Sync {
 }
 
 pub trait ProcessPort: Send + Sync {
-    fn terminate_by_name(&self, executable: &str) -> Result<Option<String>, DomainError>;
+    fn running_launch_target(&self, executable: &str) -> Result<Option<String>, DomainError>;
+    fn terminate_by_name(&self, executable: &str) -> Result<(), DomainError>;
     fn relaunch_minimized(&self, full_path: &str) -> Result<(), DomainError>;
     fn set_high_priority(&self, executable: &str) -> Result<bool, DomainError>;
     fn restore_normal_priority(&self, executable: &str) -> Result<(), DomainError>;
@@ -98,4 +100,10 @@ pub trait SystemTelemetryPort: Send + Sync {
 
 pub trait ClockPort: Send + Sync {
     fn now_epoch_ms(&self) -> u64;
+}
+
+pub trait CatalogPort: Send + Sync {
+    fn services(&self) -> Result<Vec<CatalogEntry>, DomainError>;
+    fn running_apps(&self) -> Result<Vec<CatalogEntry>, DomainError>;
+    fn installed_apps(&self) -> Result<Vec<CatalogEntry>, DomainError>;
 }
