@@ -19,8 +19,9 @@ pub struct Palette {
     pub success: D2D1_COLOR_F,
     pub switch_off_border: D2D1_COLOR_F,
     pub switch_thumb_on: D2D1_COLOR_F,
-    pub chip_selected_bg: D2D1_COLOR_F,
-    pub chip_selected_border: D2D1_COLOR_F,
+    pub error: D2D1_COLOR_F,
+    pub error_text: D2D1_COLOR_F,
+    pub button_bg: D2D1_COLOR_F,
     pub input_bg: D2D1_COLOR_F,
 }
 
@@ -57,9 +58,10 @@ impl Palette {
             success: rgba(46, 204, 113, 1.0),
             switch_off_border: rgba(154, 156, 164, 0.85),
             switch_thumb_on: rgba(18, 20, 22, 1.0),
-            chip_selected_bg: rgba(255, 255, 255, 0.11),
-            chip_selected_border: rgba(255, 255, 255, 0.34),
-            input_bg: rgba(255, 255, 255, 0.06),
+            error: rgba(255, 153, 164, 1.0),
+            error_text: rgba(38, 8, 12, 1.0),
+            button_bg: rgba(255, 255, 255, 0.09),
+            input_bg: rgba(42, 42, 45, 1.0),
         }
     }
 
@@ -78,9 +80,10 @@ impl Palette {
             success: rgba(16, 137, 62, 1.0),
             switch_off_border: rgba(112, 114, 122, 0.85),
             switch_thumb_on: rgba(255, 255, 255, 1.0),
-            chip_selected_bg: rgba(0, 0, 0, 0.08),
-            chip_selected_border: rgba(0, 0, 0, 0.30),
-            input_bg: rgba(0, 0, 0, 0.045),
+            error: rgba(188, 28, 28, 1.0),
+            error_text: rgba(255, 255, 255, 1.0),
+            button_bg: rgba(0, 0, 0, 0.07),
+            input_bg: rgba(236, 236, 240, 1.0),
         }
     }
 }
@@ -109,4 +112,41 @@ pub fn system_uses_light_apps() -> bool {
 
 pub fn system_uses_light_taskbar() -> bool {
     read_personalize_dword(w!("SystemUsesLightTheme")).unwrap_or(0) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: D2D1_COLOR_F) -> f32 {
+        let linear = |channel: f32| {
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+
+    fn contrast(first: D2D1_COLOR_F, second: D2D1_COLOR_F) -> f32 {
+        let (one, two) = (luminance(first), luminance(second));
+        (one.max(two) + 0.05) / (one.min(two) + 0.05)
+    }
+
+    #[test]
+    fn every_text_colour_is_readable_in_both_themes() {
+        for palette in [Palette::dark(), Palette::light()] {
+            for (text, background) in [
+                (palette.text_primary, palette.surface),
+                (palette.text_muted, palette.surface),
+                (palette.text_muted, palette.input_bg),
+                (palette.accent, palette.surface),
+                (palette.error, palette.surface),
+                (palette.error_text, palette.error),
+            ] {
+                assert!(contrast(text, background) >= 4.5);
+            }
+        }
+    }
 }

@@ -1,9 +1,19 @@
 #![windows_subsystem = "windows"]
 
+mod capture;
+mod edit_control;
 mod flyout;
+mod format;
 mod icons;
 mod layout;
+mod live_host;
+mod paint;
+mod pause_page;
+mod placement;
 mod renderer;
+mod session;
+mod session_view;
+mod state;
 mod theme;
 mod tray;
 
@@ -117,6 +127,11 @@ snapshot_exists_after={snapshot_exists_after}\n"
     let _ = std::fs::write(report_path, report);
 }
 
+fn enter_ui_thread() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--restore-all") {
@@ -144,7 +159,16 @@ fn main() {
         None
     };
 
-    let _mutex_guard = if verify_capture_dir.is_none() {
+    if let Some(out_dir) = verify_capture_dir {
+        enter_ui_thread();
+        if let Err(err) = capture::run(&out_dir) {
+            let _ = std::fs::write(out_dir.join("capture-error.txt"), err);
+        }
+        unsafe { CoUninitialize() };
+        return;
+    }
+
+    let _mutex_guard = {
         let handle = unsafe { CreateMutexW(None, true, w!("Global\\VRPulseSingleInstance")) };
         let Ok(mutex_handle) = handle else {
             return;
@@ -157,15 +181,11 @@ fn main() {
             let _ = unsafe { CloseHandle(mutex_handle) };
             return;
         }
-        Some(MutexGuardHandle(mutex_handle))
-    } else {
-        None
+        MutexGuardHandle(mutex_handle)
     };
 
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-
-    if let Err(err) = flyout::run_app(verify_capture_dir) {
+    enter_ui_thread();
+    if let Err(err) = flyout::run_app() {
         append_log(&format!("fatal run_app error: {err}"));
     }
 

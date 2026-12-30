@@ -137,13 +137,6 @@ pub struct PauseTarget {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AddedTarget {
-    Service(String),
-    Process(String),
-    VrExecutable(String),
-}
-
 impl AppConfig {
     pub fn from_toml_str(raw: &str) -> Result<Self, DomainError> {
         let mut parsed: Self = toml::from_str(raw)
@@ -284,71 +277,6 @@ impl AppConfig {
             _ => 5,
         };
     }
-
-    pub fn add_inline_entry(&mut self, raw_input: &str) -> Result<AddedTarget, DomainError> {
-        let trimmed = raw_input.trim();
-        if trimmed.is_empty() {
-            return Err(DomainError::Config("empty entry".to_owned()));
-        }
-
-        if let Some(rest) = trimmed
-            .strip_prefix("vr:")
-            .or_else(|| trimmed.strip_prefix("VR:"))
-        {
-            let exe = normalize_exe_name(rest)?;
-            if !self
-                .custom_vr_executables
-                .iter()
-                .any(|item| item.eq_ignore_ascii_case(&exe))
-            {
-                self.custom_vr_executables.push(exe.clone());
-            }
-            return Ok(AddedTarget::VrExecutable(exe));
-        }
-
-        if trimmed.to_ascii_lowercase().ends_with(".exe") {
-            let exe = normalize_exe_name(trimmed)?;
-            if let Some(existing) = self
-                .processes
-                .iter_mut()
-                .find(|item| item.executable.eq_ignore_ascii_case(&exe))
-            {
-                existing.enabled = true;
-            } else {
-                let label = exe.strip_suffix(".exe").unwrap_or(&exe).to_owned();
-                self.processes.push(ManagedProcess {
-                    executable: exe.clone(),
-                    label,
-                    enabled: true,
-                    relaunch_on_exit: true,
-                });
-            }
-            return Ok(AddedTarget::Process(exe));
-        }
-
-        if trimmed
-            .chars()
-            .any(|c| c.is_control() || c == '\\' || c == '/')
-        {
-            return Err(DomainError::Config("invalid service name".to_owned()));
-        }
-
-        let service_name = trimmed.to_owned();
-        if let Some(existing) = self
-            .services
-            .iter_mut()
-            .find(|item| item.name.eq_ignore_ascii_case(&service_name))
-        {
-            existing.enabled = true;
-        } else {
-            self.services.push(ManagedService {
-                name: service_name.clone(),
-                label: service_name.clone(),
-                enabled: true,
-            });
-        }
-        Ok(AddedTarget::Service(service_name))
-    }
 }
 
 fn normalize_exe_name(raw: &str) -> Result<String, DomainError> {
@@ -384,25 +312,6 @@ mod tests {
                 .iter()
                 .any(|p| p.executable == "qbittorrent.exe")
         );
-    }
-
-    #[test]
-    fn inline_entry_routes_service_process_and_vr_game() {
-        let mut cfg = AppConfig::default();
-        assert_eq!(
-            cfg.add_inline_entry("Spooler").unwrap(),
-            AddedTarget::Service("Spooler".to_owned())
-        );
-        assert_eq!(
-            cfg.add_inline_entry("Discord.exe").unwrap(),
-            AddedTarget::Process("Discord.exe".to_owned())
-        );
-        assert_eq!(
-            cfg.add_inline_entry("vr:hlvr").unwrap(),
-            AddedTarget::VrExecutable("hlvr.exe".to_owned())
-        );
-        assert!(cfg.add_inline_entry("   ").is_err());
-        assert!(cfg.add_inline_entry("bad\\path").is_err());
     }
 
     #[test]

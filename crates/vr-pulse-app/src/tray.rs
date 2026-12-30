@@ -99,45 +99,45 @@ impl TrayController {
             let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
         }
     }
+}
 
-    pub fn show_context_menu(&self, strings: &Strings) -> Option<u32> {
-        let menu = unsafe { CreatePopupMenu() }.ok()?;
-        let items = [
-            (MENU_ID_TOGGLE_VR, strings.menu_toggle_vr),
-            (MENU_ID_SETTINGS, strings.menu_settings),
-            (MENU_ID_RESTORE, strings.menu_restore),
-        ];
-        for (id, label) in items {
-            let wide = to_wide_null(label);
-            let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
-        }
-        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-        let quit_w = to_wide_null(strings.menu_quit);
-        let _ = unsafe {
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                MENU_ID_QUIT as usize,
-                PCWSTR(quit_w.as_ptr()),
-            )
-        };
-
-        let mut pt = POINT::default();
-        let _ = unsafe { GetCursorPos(&mut pt) };
-        let _ = unsafe { SetForegroundWindow(self.hwnd) };
-        let cmd = unsafe {
-            TrackPopupMenuEx(
-                menu,
-                (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD).0,
-                pt.x,
-                pt.y,
-                self.hwnd,
-                None,
-            )
-        };
-        let _ = unsafe { DestroyMenu(menu) };
-        if cmd.0 > 0 { Some(cmd.0 as u32) } else { None }
+pub fn show_context_menu(hwnd: HWND, strings: &Strings) -> Option<u32> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let items = [
+        (MENU_ID_TOGGLE_VR, strings.menu_toggle_vr),
+        (MENU_ID_SETTINGS, strings.menu_settings),
+        (MENU_ID_RESTORE, strings.menu_restore),
+    ];
+    for (id, label) in items {
+        let wide = to_wide_null(label);
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
     }
+    let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+    let quit_w = to_wide_null(strings.menu_quit);
+    let _ = unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_ID_QUIT as usize,
+            PCWSTR(quit_w.as_ptr()),
+        )
+    };
+
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    let cmd = unsafe {
+        TrackPopupMenuEx(
+            menu,
+            (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        )
+    };
+    let _ = unsafe { DestroyMenu(menu) };
+    if cmd.0 > 0 { Some(cmd.0 as u32) } else { None }
 }
 
 impl Drop for TrayController {
